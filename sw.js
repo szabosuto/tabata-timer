@@ -5,7 +5,7 @@ addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.f
 const saved=q=>caches.open(V).then(c=>c.match(q,{ignoreSearch:true}));
 async function page(q){
   try{
-    const r=await Promise.race([fetch(q),new Promise((_,no)=>setTimeout(no,3000))]);
+    const r=await Promise.race([fetch(q.url,{cache:'no-cache'}),new Promise((_,no)=>setTimeout(no,3000))]);
     if(!r.ok)throw 0;
     const c=await caches.open(V);await c.put('./',r.clone());return r;
   }catch{return await saved('./')||fetch(q)}
