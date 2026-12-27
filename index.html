@@ -105,7 +105,7 @@ button{border:0;cursor:pointer;touch-action:manipulation;-webkit-user-select:non
       <div id="namer" hidden><label for="nm">Workout name</label><input id="nm" maxlength="24" autocomplete="off" enterkeyhint="done"><button id="nmok" class="main">Save</button><button id="nmno">Cancel</button><p id="nmerr" role="alert" hidden></p></div>
       <button id="keep" class="main" hidden></button><button id="asnew">Save as new workout</button><button id="ren" hidden>Rename</button><button id="del" hidden>Delete</button>
     </div>
-    <div class="row"><span></span><label for="snd"><b>Beeps</b><small>Last 3 seconds and every change</small></label><input type="checkbox" class="sw" id="snd"></div>
+    <div class="row"><span></span><label for="snd"><b>Beeps</b><small>Last 3 seconds and every change. Turn on to hear a sample</small></label><input type="checkbox" class="sw" id="snd"></div>
     <div class="row" id="silrow" hidden><span></span><label for="sil"><b>Beep in silent mode</b><small>May pause your music</small></label><input type="checkbox" class="sw" id="sil"></div>
   </section>
 
@@ -135,6 +135,7 @@ button{border:0;cursor:pointer;touch-action:manipulation;-webkit-user-select:non
     <ul id="log"></ul>
     <button id="more" hidden>Show all</button>
     <p id="where" role="status"></p>
+    <p id="ver" style="font-size:14px;color:var(--soft)">Version 2</p>
   </section>
 </div>
 <div id="toast" role="status" hidden><span id="tmsg"></span><button id="undo">Undo</button></div>
@@ -337,27 +338,51 @@ $('nm').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveName()}else if(
 function toast(msg,undo){$('tmsg').textContent=msg;undoFn=undo||null;$('undo').hidden=!undo;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{$('toast').hidden=true},undo?7000:2500)}
 $('undo').onclick=()=>{undoFn?.();undoFn=null;$('toast').hidden=true;save();drawSetup();drawLog()};
 
-$('snd').onchange=e=>{S.snd=e.target.checked;save();if(S.snd){audio();beep('tick')}};
-$('sil').onchange=e=>{S.sil=e.target.checked;save();audio();beep('tick')};
+$('snd').onchange=e=>{S.snd=e.target.checked;save();if(S.snd)sample()};
+$('sil').onchange=e=>{S.sil=e.target.checked;save();if(S.snd)sample()};
 $('silrow').hidden=!('audioSession' in navigator);
 
-/* Sound */
-let ac=null;
-function audio(){
-  try{if(navigator.audioSession)navigator.audioSession.type=S.sil?'playback':'ambient'}catch{}
-  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();if(ac.state!=='running')ac.resume().catch(()=>{})}catch{}
+/* Sound. Home Screen apps on an iPhone can lose short web sounds, and silent mode mutes them.
+   So the beeps of the whole workout are put into one audio track that plays along with the timer, as a music app does.
+   Short web sounds are only the fallback. Each beep is a list of [pitch, start, length]. */
+const TONES={tick:[[880,0,.12]],work:[[1480,0,.5]],rest:[[560,0,.4]],warm:[[560,0,.4]],cool:[[880,0,.2],[560,.24,.5]],brk:[[560,0,.2],[440,.24,.36]],done:[[880,0,.16],[1110,.2,.16],[1480,.4,.6]]};
+const RATE=8000;
+let au=null,live=false,lined=false,url='',ac=null;
+const session=()=>{try{if(navigator.audioSession)navigator.audioSession.type=S.sil?'playback':'ambient'}catch{}};
+function wav(len,marks){
+  const n=2*Math.ceil(len*RATE/2),b=new Uint8Array(44+n).fill(128,44),v=new DataView(b.buffer),w=(o,x)=>{for(let i=0;i<x.length;i++)b[o+i]=x.charCodeAt(i)};
+  w(0,'RIFF');v.setUint32(4,36+n,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,RATE,true);v.setUint32(28,RATE,true);v.setUint16(32,1,true);v.setUint16(34,8,true);w(36,'data');v.setUint32(40,n,true);
+  for(const [t,k] of marks)for(const [f,from,d] of TONES[k]){
+    const p=Math.round((t+from)*RATE),m=Math.round(d*RATE);
+    for(let i=0;i<m&&p+i<n;i++){const x=i/RATE*2*Math.PI*f,e=Math.min(1,i/50,(m-i)/200);
+      b[44+p+i]=128+Math.round(clamp(1.15*(Math.sin(x)+(f*3<3800?Math.sin(3*x)/3:0)+(f*5<3800?Math.sin(5*x)/5:0)),-1,1)*120*e)}
+  }
+  return URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
 }
-function tone(f,at,len,vol=.3){
-  const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+at;
-  o.type='square';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+.008);
-  g.gain.setValueAtTime(vol,t+len-.03);g.gain.linearRampToValueAtTime(0,t+len);
-  o.connect(g).connect(ac.destination);o.start(t);o.stop(t+len+.02);
+function hush(){live=false;if(au){au.onended=au.onplaying=null;try{au.pause();au.removeAttribute('src');au.load()}catch{}au=null}if(url){URL.revokeObjectURL(url);url=''}}
+function sound(){const me=au;live=true;lined=false;me.play().catch(e=>{if(me===au&&e?.name!=='AbortError'){live=false;fallback()}})}
+function play(len,marks){
+  hush();session();
+  try{url=wav(len,marks);au=new Audio();au.preload='auto';au.src=url;au.onended=hush;au.onplaying=()=>{if(!lined){lined=true;line(.12)}};sound()}catch{hush();fallback()}
 }
+/* Keep the track in step with the clock. */
+const line=max=>{if(au&&live&&run&&!run.paused&&Math.abs(au.currentTime-at())>max)try{au.currentTime=at()}catch{}};
+function track(){
+  const m=[];
+  for(const q of run.a){m.push([q.t,q.p==='ready'?'tick':q.p]);for(const k of[3,2,1])if(q.s>k)m.push([q.t+q.s-k,'tick'])}
+  m.push([run.total,'done']);play(run.total+1.4,m);
+  try{navigator.mediaSession.metadata=new MediaMetadata({title:run.name||'Workout',artist:'Tabata timer'});
+    for(const k of['play','pause'])navigator.mediaSession.setActionHandler(k,()=>{if(run&&run.paused===(k==='play'))pause()})}catch{}
+}
+function fallback(){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();if(ac.state!=='running')ac.resume().catch(()=>{})}catch{}}
 function beep(k){
-  if(!S.snd||!ac)return;
-  try{({tick:()=>tone(880,0,.11),work:()=>tone(1480,0,.5),rest:()=>tone(560,0,.4),warm:()=>tone(560,0,.4),cool:()=>{tone(880,0,.2);tone(560,.24,.5)},brk:()=>{tone(560,0,.2);tone(440,.24,.36)},
-    done:()=>{tone(880,0,.16);tone(1110,.2,.16);tone(1480,.4,.6)}})[k]?.()}catch{}
+  if(!S.snd||live||!ac)return;
+  try{for(const [f,from,d] of TONES[k==='ready'?'tick':k]){
+    const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+from;
+    o.type='square';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.3,t+.008);
+    g.gain.setValueAtTime(.3,t+d-.03);g.gain.linearRampToValueAtTime(0,t+d);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+d+.02)}}catch{}
 }
+const sample=()=>play(1.4,[[.15,'tick'],[.55,'work']]);
 
 /* Keep the screen on */
 let lock=null;
@@ -366,7 +391,7 @@ async function awake(){
   catch{if(!document.hidden)$('lockmsg').hidden=false}
 }
 const sleepOk=()=>{try{lock?.release()}catch{}lock=null};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&run){awake();if(ac&&ac.state!=='running')ac.resume().catch(()=>{});tick()}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&run){awake();if(ac&&ac.state!=='running')ac.resume().catch(()=>{});if(au&&!run.paused){if(au.paused)sound();else line(.2)}tick()}});
 
 /* The workout. Time comes from the clock, so a locked phone does not slow it down. */
 const BARS={work:'#9c121b',rest:'#0d3a86',ready:'#f0b800',brk:'#f0b800',warm:'#07552f',cool:'#07552f',done:'#ffcf1a'};
@@ -376,8 +401,8 @@ const NAMES={warm:'Warm-up',cool:'Cool-down',ready:'Get ready',work:'Work',rest:
 const at=()=>run.acc+(run.paused?0:(Date.now()-run.from)/1000);
 function start(){
   const a=parts(S.cfg);if(!a.length)return;
-  audio();run={name:planName(),cfg:{...S.cfg},a,total:sumOf(a),acc:0,from:Date.now(),paused:false,skipped:0,missed:{},began:Date.now()};
-  $('toast').hidden=true;show();awake();
+  run={name:planName(),cfg:{...S.cfg},a,total:sumOf(a),acc:0,from:Date.now(),paused:false,skipped:0,missed:{},began:Date.now()};
+  if(S.snd)track();$('toast').hidden=true;show();awake();
 }
 function show(){
   run.i=-1;run.sec=-1;$('num').textContent='';$('rname').textContent=run.name;
@@ -401,26 +426,26 @@ function tick(){
     $('next').textContent=n?`Next: ${NAMES[n.p].toLowerCase()} ${n.s>=60?clock(n.s):n.s+' s'}`:q.p==='work'?'Last one':'';
     $('say').textContent=NAMES[q.p]+' '+(q.s>=60?clock(q.s):q.s+' seconds');
     if(fresh&&!run.paused)beep(q.p==='ready'?'tick':q.p);
-  }else if(sec!==run.sec){run.sec=sec;if(sec<=3&&!run.paused)beep('tick')}
+  }else if(sec!==run.sec){run.sec=sec;if(sec<=3&&!run.paused)beep('tick');if(live&&!run.paused){if(au.paused)sound();else if(sec>4)line(.2)}}
   const txt=sec>=60?clock(sec):String(sec);
   if($('num').textContent!==txt){const l=$('num').textContent.length;$('num').textContent=txt;if(l!==txt.length)fitAll();$('togo').textContent=clock(Math.ceil(run.total-p))+' left'}
   for(const b of $('prog').children){const c=p>=b.dataset.e?'past':p>=b.dataset.t?'cur':'';if(b.dataset.c!==c){b.dataset.c=c;b.classList.remove('past','cur');if(c)b.classList.add(c)}}
 }
 function pause(){
-  if(!run)return;audio();
-  if(run.paused){run.paused=false;run.from=Date.now();awake()}else{run.acc=at();run.paused=true}
+  if(!run)return;
+  if(run.paused){run.paused=false;run.from=Date.now();awake();if(au){try{au.currentTime=at()}catch{}sound()}}else{run.acc=at();run.paused=true;au?.pause()}
   buttons();tick();
 }
 function skip(){
-  if(!run)return;audio();
+  if(!run)return;
   if(run.paused){finish(true);return}
   const p=at(),q=run.a.find(x=>p<x.t+x.s);if(!q)return;
   if(q.p!=='ready')run.skipped+=q.t+q.s-p;
   run.missed[q.t]=q.t+q.s-p;
-  run.acc=q.t+q.s;run.from=Date.now();tick();
+  run.acc=q.t+q.s;run.from=Date.now();line(0);tick();
 }
 function finish(early){
-  const r=run,p=early?at():r.total,c=r.cfg;run=null;clearInterval(timer);sleepOk();
+  const r=run,p=early?at():r.total,c=r.cfg;run=null;clearInterval(timer);sleepOk();if(early)hush();
   const work=r.a.filter(q=>q.p==='work'),ok=work.filter(q=>q.t+q.s<=p+.01&&!r.missed[q.t]).length;
   const secs=Math.round(Math.max(0,p-c.ready-r.skipped));
   const spent=k=>Math.round(r.a.filter(q=>q.p===k).reduce((x,q)=>x+Math.max(0,Math.min(p,q.t+q.s)-q.t)-(r.missed[q.t]||0),0));

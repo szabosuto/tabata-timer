@@ -1,5 +1,5 @@
 /* Keeps a copy of the app on the phone, so it opens without internet. The newest page is used when online. */
-const V='tabata-5db6f787',FILES=["./", "manifest.webmanifest", "text.woff2", "text-ext.woff2", "digits.woff2", "icon-180.png", "icon-192.png", "icon-512.png"];
+const V='tabata-5741076b',FILES=["./", "manifest.webmanifest", "text.woff2", "text-ext.woff2", "digits.woff2", "icon-180.png", "icon-192.png", "icon-512.png"];
 addEventListener('install',e=>e.waitUntil(caches.open(V).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))).then(()=>skipWaiting())));
 addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('tabata-')&&x!==V).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 const saved=q=>caches.open(V).then(c=>c.match(q,{ignoreSearch:true}));
